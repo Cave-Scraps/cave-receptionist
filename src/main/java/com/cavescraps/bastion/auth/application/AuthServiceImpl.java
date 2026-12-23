@@ -20,7 +20,6 @@ import com.cavescraps.bastion.auth.domain.exception.AuthenticationFailedExceptio
 import com.cavescraps.bastion.auth.domain.exception.DuplicateAccountException;
 import com.cavescraps.bastion.auth.oauth2.GoogleOAuth2Authenticator;
 import com.cavescraps.bastion.auth.oauth2.GoogleOAuth2Authenticator.VerifiedGoogleIdentity;
-import com.cavescraps.bastion.auth.otp.RedisOtpService;
 import com.cavescraps.bastion.auth.password.PasswordAuthenticator;
 import com.cavescraps.bastion.identity.api.IdentityFacade;
 import com.cavescraps.bastion.identity.api.IdentityFacade.CredentialRecord;
@@ -28,6 +27,8 @@ import com.cavescraps.bastion.identity.api.dto.LinkIdentityCommand;
 import com.cavescraps.bastion.identity.api.dto.ProvisionUserCommand;
 import com.cavescraps.bastion.identity.api.dto.UserPrincipalDto;
 import com.cavescraps.bastion.identity.api.enums.IdentityProvider;
+import com.cavescraps.bastion.notification.client.NotificationServiceClient;
+import com.cavescraps.bastion.notification.client.NotificationServiceException;
 import com.cavescraps.bastion.tenant.api.TenantFacade;
 import com.cavescraps.bastion.token.api.TokenFacade;
 import com.cavescraps.bastion.token.api.dto.IssueTokenCommand;
@@ -43,7 +44,7 @@ public class AuthServiceImpl implements AuthFacade {
     private final IdentityFacade identityFacade;
     private final TokenFacade tokenFacade;
     private final PasswordAuthenticator passwordAuthenticator;
-    private final RedisOtpService otpService;
+    private final NotificationServiceClient notificationServiceClient;
     private final GoogleOAuth2Authenticator googleOAuth2Authenticator;
     private final TenantFacade tenantFacade;
 
@@ -51,7 +52,7 @@ public class AuthServiceImpl implements AuthFacade {
             IdentityFacade identityFacade,
             TokenFacade tokenFacade,
             PasswordAuthenticator passwordAuthenticator,
-            RedisOtpService otpService,
+            NotificationServiceClient notificationServiceClient,
             GoogleOAuth2Authenticator googleOAuth2Authenticator,
             TenantFacade tenantFacade
     ) {
@@ -59,7 +60,8 @@ public class AuthServiceImpl implements AuthFacade {
         this.tokenFacade = Objects.requireNonNull(tokenFacade, "tokenFacade must not be null");
         this.passwordAuthenticator = Objects.requireNonNull(
                 passwordAuthenticator, "passwordAuthenticator must not be null");
-        this.otpService = Objects.requireNonNull(otpService, "otpService must not be null");
+        this.notificationServiceClient = Objects.requireNonNull(
+                notificationServiceClient, "notificationServiceClient must not be null");
         this.googleOAuth2Authenticator = Objects.requireNonNull(
                 googleOAuth2Authenticator, "googleOAuth2Authenticator must not be null");
         this.tenantFacade = Objects.requireNonNull(tenantFacade, "tenantFacade must not be null");
@@ -154,22 +156,26 @@ public class AuthServiceImpl implements AuthFacade {
         }
     }
 
+    @Override
     public void requestOtp(OtpRequestCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         String tenantId = normalizeRequired(command.tenantId(), "tenantId");
         String appId = normalizeRequired(command.appId(), "appId");
         validateAppContext(tenantId, appId);
+        requireLoginOtpPurpose(command.purpose());
+        requireAuthMethodAllowed(tenantId, appId, "OTP");
         String destination = normalizeRequired(command.destination(), "destination");
-        String purpose = normalizeRequired(command.purpose(), "purpose");
-
-        otpService.sendOtp(tenantId, appId, destination, purpose);
+        notificationServiceClient.sendOtp(tenantId, appId, destination, command.purpose());
     }
 
+    @Override
     public AuthResponse loginWithOtp(OtpVerifyCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         String tenantId = normalizeRequired(command.tenantId(), "tenantId");
         String appId = normalizeRequired(command.appId(), "appId");
         validateAppContext(tenantId, appId);
+        requireLoginOtpPurpose(command.purpose());
+        requireAuthMethodAllowed(tenantId, appId, "OTP");
         String destination = normalizeRequired(command.destination(), "destination");
         IdentityProvider otpProvider = destination.contains("@")
                 ? IdentityProvider.EMAIL_OTP
@@ -178,7 +184,9 @@ public class AuthServiceImpl implements AuthFacade {
         String code = requireNonBlank(command.code(), "code");
 
         try {
-            otpService.verifyOtp(tenantId, appId, destination, purpose, code);
+            if (!notificationServiceClient.verifyOtp(tenantId, appId, destination, purpose, code)) {
+                throw new AuthenticationFailedException("Invalid or expired OTP");
+            }
 
             UserPrincipalDto principal = identityFacade.resolveOrProvision(
                     new ProvisionUserCommand(
@@ -194,6 +202,11 @@ public class AuthServiceImpl implements AuthFacade {
             identityFacade.recordLoginSuccess(tenantId, otpProvider, destination);
             return issueAuthResponse(tenantId, appId, principal.userId(), principal.roles());
         } catch (AuthenticationFailedException ex) {
+            throw ex;
+        } catch (NotificationServiceException ex) {
+            if (ex.upstreamStatus() == 400 || ex.upstreamStatus() == 410) {
+                throw new AuthenticationFailedException("Invalid or expired OTP", ex);
+            }
             throw ex;
         } catch (RuntimeException ex) {
             throw new AuthenticationFailedException(
@@ -293,6 +306,18 @@ public class AuthServiceImpl implements AuthFacade {
 
     private void validateAppContext(String tenantId, String appId) {
         tenantFacade.resolveContext(tenantId, appId);
+    }
+
+    private void requireAuthMethodAllowed(String tenantId, String appId, String authMethod) {
+        if (!tenantFacade.isAuthMethodAllowed(tenantId, appId, authMethod)) {
+            throw new AuthenticationFailedException(authMethod + " authentication is not enabled for this app");
+        }
+    }
+
+    private void requireLoginOtpPurpose(String purpose) {
+        if (!"LOGIN".equalsIgnoreCase(normalizeRequired(purpose, "purpose"))) {
+            throw new IllegalArgumentException("Only LOGIN OTPs can be used for authentication");
+        }
     }
 
     private Set<String> normalizeRoles(Set<String> roles) {

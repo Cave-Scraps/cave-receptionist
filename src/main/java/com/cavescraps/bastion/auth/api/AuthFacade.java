@@ -3,6 +3,8 @@ package com.cavescraps.bastion.auth.api;
 import com.cavescraps.bastion.auth.api.dto.AuthResponse;
 import com.cavescraps.bastion.auth.api.dto.LoginCommand;
 import com.cavescraps.bastion.auth.api.dto.LogoutCommand;
+import com.cavescraps.bastion.auth.api.dto.OtpRequestCommand;
+import com.cavescraps.bastion.auth.api.dto.OtpVerifyCommand;
 import com.cavescraps.bastion.auth.api.dto.RegisterCommand;
 import com.cavescraps.bastion.identity.api.dto.UserPrincipalDto;
 import com.cavescraps.bastion.token.api.dto.RefreshTokenCommand;
@@ -18,6 +20,10 @@ public interface AuthFacade {
      * Authenticates a principal without issuing tokens.
      */
     UserPrincipalDto authenticate(LoginCommand command);
+
+    void requestOtp(OtpRequestCommand command);
+
+    AuthResponse loginWithOtp(OtpVerifyCommand command);
 
     /**
      * Registers a new account in the target tenant and issues an initial access/refresh token pair.

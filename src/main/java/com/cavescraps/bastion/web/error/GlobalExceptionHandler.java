@@ -1,6 +1,7 @@
 package com.cavescraps.bastion.web.error;
 
 import com.cavescraps.bastion.audit.domain.exception.AuditPersistenceException;
+import com.cavescraps.bastion.notification.client.NotificationServiceException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.Instant;
@@ -41,6 +42,26 @@ public class GlobalExceptionHandler {
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "AUDIT_PERSISTENCE_ERROR",
                 "Failed to persist or query audit records",
+                List.of(),
+                request
+        );
+    }
+
+    @ExceptionHandler(NotificationServiceException.class)
+    public ResponseEntity<ApiErrorResponse> handleNotificationService(
+            NotificationServiceException ex,
+            HttpServletRequest request
+    ) {
+        log.error("Notification service request failed on path {}", request.getRequestURI(), ex);
+        HttpStatus status = ex.upstreamStatus() == HttpStatus.TOO_MANY_REQUESTS.value()
+                ? HttpStatus.TOO_MANY_REQUESTS
+                : HttpStatus.BAD_GATEWAY;
+        return buildError(
+                status,
+                "NOTIFICATION_SERVICE_ERROR",
+                status == HttpStatus.TOO_MANY_REQUESTS
+                        ? "Notification service rate limit reached"
+                        : "Notification service is unavailable",
                 List.of(),
                 request
         );

@@ -8,6 +8,8 @@ import com.cavescraps.bastion.auth.api.AuthFacade;
 import com.cavescraps.bastion.auth.api.dto.AuthResponse;
 import com.cavescraps.bastion.auth.api.dto.LoginCommand;
 import com.cavescraps.bastion.auth.api.dto.LogoutCommand;
+import com.cavescraps.bastion.auth.api.dto.OtpRequestCommand;
+import com.cavescraps.bastion.auth.api.dto.OtpVerifyCommand;
 import com.cavescraps.bastion.auth.domain.exception.AuthenticationFailedException;
 import com.cavescraps.bastion.token.api.dto.RefreshTokenCommand;
 import com.cavescraps.bastion.token.domain.exception.InvalidTokenException;
@@ -62,6 +64,21 @@ public class AuthController {
             @NotBlank String tenantId,
             @NotBlank String appId,
             @NotBlank String refreshToken
+    ) {
+    }
+
+    public record OtpRequest(
+            @NotBlank String tenantId,
+            @NotBlank String appId,
+            @NotBlank String destination
+    ) {
+    }
+
+    public record OtpVerifyRequest(
+            @NotBlank String tenantId,
+            @NotBlank String appId,
+            @NotBlank String destination,
+            @NotBlank String code
     ) {
     }
 
@@ -166,6 +183,63 @@ public class AuthController {
         );
 
         return ResponseEntity.ok(responseBody);
+    }
+
+    @PostMapping("/otp/request")
+    public ResponseEntity<Void> requestOtp(@Valid @RequestBody OtpRequest request) {
+        authFacade.requestOtp(new OtpRequestCommand(
+                request.tenantId(),
+                request.appId(),
+                request.destination(),
+                "LOGIN"
+        ));
+        return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/otp/verify")
+    public ResponseEntity<AuthResponse> verifyOtp(
+            @Valid @RequestBody OtpVerifyRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        Instant now = Instant.now(clock);
+        String tenantId = request.tenantId().trim();
+        String appId = request.appId().trim();
+        String destination = request.destination().trim();
+        try {
+            AuthResponse response = authFacade.loginWithOtp(new OtpVerifyCommand(
+                    tenantId,
+                    appId,
+                    destination,
+                    request.code(),
+                    "LOGIN"
+            ));
+            recordAudit(
+                    tenantId,
+                    appId,
+                    response.userId().toString(),
+                    httpRequest,
+                    resolveCorrelationId(httpRequest),
+                    AuditActionType.LOGIN,
+                    AuditOutcome.SUCCESS,
+                    "OTP login succeeded",
+                    now
+            );
+            return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(response);
+        } catch (AuthenticationFailedException ex) {
+            recordAudit(
+                    tenantId,
+                    appId,
+                    destination,
+                    httpRequest,
+                    resolveCorrelationId(httpRequest),
+                    AuditActionType.LOGIN,
+                    AuditOutcome.FAILURE,
+                    "OTP login failed",
+                    now
+            );
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or expired OTP", ex);
+        }
     }
 
     @PostMapping("/refresh")
